@@ -1,0 +1,104 @@
+.complex-plane {
+  width: 100%;
+  height: auto;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+  background: #161b22;
+  border-radius: 4px;
+}
+
+.complex-plane__frame {
+  fill: #12161c;
+  stroke: rgba(232, 238, 247, 0.08);
+}
+
+.complex-plane__grid {
+  stroke: rgba(232, 238, 247, 0.06);
+  stroke-width: 1;
+}
+
+.complex-plane__axis {
+  stroke: rgba(232, 238, 247, 0.35);
+  stroke-width: 1.5;
+}
+
+.complex-plane__tick,
+.complex-plane__label {
+  fill: #8b9bb0;
+  font-size: 11px;
+  font-family: var(--font-math), "STIX Two Math", serif;
+}
+
+.complex-plane__modulus {
+  fill: none;
+  stroke: rgba(88, 196, 221, 0.25);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+
+.complex-plane__arg {
+  stroke: rgba(232, 197, 71, 0.55);
+  stroke-width: 2;
+}
+
+.complex-plane__vector line {
+  stroke-width: 2.5;
+}
+
+.complex-plane__vector polygon {
+  stroke: none;
+}
+
+.complex-plane__vector--z line,
+.complex-plane__vector--z polygon {
+  stroke: #58c4dd;
+  fill: #58c4dd;
+}
+
+.complex-plane__vector--w line,
+.complex-plane__vector--w polygon {
+  stroke: #83c167;
+  fill: #83c167;
+}
+
+.complex-plane__vector--product line,
+.complex-plane__vector--product polygon {
+  stroke: #e8c547;
+  fill: #e8c547;
+}
+
+.complex-plane__dot circle {
+  stroke: #0e1116;
+  stroke-width: 2;
+}
+
+.complex-plane__dot text {
+  font-size: 13px;
+  font-family: var(--font-math), "STIX Two Math", serif;
+  font-weight: 600;
+}
+
+.complex-plane__dot--z circle {
+  fill: #58c4dd;
+}
+
+.complex-plane__dot--z text {
+  fill: #58c4dd;
+}
+
+.complex-plane__dot--w circle {
+  fill: #83c167;
+}
+
+.complex-plane__dot--w text {
+  fill: #83c167;
+}
+
+.complex-plane__dot--product circle {
+  fill: #e8c547;
+}
+
+.complex-plane__dot--product text {
+  fill: #e8c547;
+}

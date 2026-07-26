@@ -1,0 +1,35 @@
+.hero-spiral {
+  width: min(720px, 92%);
+  height: auto;
+  display: block;
+  margin: 0 auto;
+  overflow: visible;
+}
+
+.hero-spiral__grid {
+  stroke: rgba(242, 242, 244, 0.06);
+  stroke-width: 0.02;
+}
+
+.hero-spiral__axis {
+  stroke: rgba(242, 242, 244, 0.22);
+  stroke-width: 0.035;
+}
+
+.hero-spiral__tick {
+  fill: rgba(242, 242, 244, 0.45);
+  font-family: var(--font-math);
+  font-size: 0.28px;
+}
+
+.hero-spiral__curve {
+  fill: none;
+  stroke-width: 0.045;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 0.08px rgba(255, 255, 255, 0.35));
+}
+
+.hero-spiral__curve--soft {
+  opacity: 0.55;
+  stroke-width: 0.03;
+}
