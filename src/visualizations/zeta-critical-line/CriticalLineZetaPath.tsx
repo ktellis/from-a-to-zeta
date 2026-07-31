@@ -4,6 +4,13 @@ import {
   zetaCriticalLineArcLength,
   zetaZeroMarkers,
 } from "./path-data";
+import {
+  clearCanvas,
+  createCartesianPlane,
+  drawAmbientField,
+  drawCartesianGrid,
+  prepareCanvas,
+} from "../canvas/cartesianCanvas";
 import "./CriticalLineZetaPath.css";
 
 const VIEW = { minX: -3.5, maxX: 7.2, minY: -3.8, maxY: 3.8 };
@@ -11,38 +18,24 @@ const WIDTH = 1680;
 const HEIGHT = 1100;
 const HOLD_MS = 250;
 /** Max spacing between trail / dense-path samples (canvas px). */
-const SCREEN_SPACING_PX = 1.5;
+const SCREEN_SPACING_PX = 1;
+const PLANE = createCartesianPlane(VIEW, { width: WIDTH, height: HEIGHT });
+const toCanvas = PLANE.project;
 
-/** Defaults — locked from Tune panel. */
-export const ZETA_VIZ_DEFAULTS = {
-  /**
-   * Playback speed 0–14 (0 = paused, higher = faster).
-   * Full sweep duration ≈ 240/speed seconds at constant on-screen (pixel) speed.
-   */
-  speed: 7,
-  /** Visible trail length (complex-arc units → converted to canvas px). */
-  trailFadeArc: 63,
-  /** How long a zero-hit glow takes to fade out (ms). */
+/** Defaults locked from the Tune panel. */
+const ZETA_VIZ_DEFAULTS = {
+  speed: 11,
+  trailFadeArc: 120,
   zeroGlowMs: 325,
-  /** Peak zero-glow radius in canvas pixels. */
   zeroGlowRadius: 52,
-  /** Trail tip star radius in canvas pixels. */
   tipGlowRadius: 56,
-  /** Soft trail under-glow strength. */
-  trailGlow: 1.4,
-  /**
-   * Trail falloff attenuation (power).
-   * Lower ≈ gentler/longer visible tail; higher ≈ sharper drop toward the tip.
-   */
-  trailFalloff: 14.85,
-  /** Ambient origin wash radius in canvas pixels. */
-  ambientRadius: 390,
-  /** Ambient wash falloff power (higher = tighter to origin). */
-  ambientFalloff: 2,
-  /** Grid line visibility multiplier (1 ≈ previous look). */
-  gridOpacity: 1.25,
-  /** Grid spacing in complex-plane units: 1, 0.5 (½), or 0.25 (¼). */
-  gridStep: 0.5,
+  trailGlow: 1.7,
+  trailFalloff: 9.65,
+  ambientRadius: 220,
+  ambientFalloff: 2.05,
+  gridOpacity: 2.05,
+  gridFalloff: 0.95,
+  gridStep: 0.25,
 };
 
 type Knobs = typeof ZETA_VIZ_DEFAULTS;
@@ -53,13 +46,48 @@ function durationSecFromSpeed(speed: number): number {
   return 240 / speed;
 }
 
-type Pt = { cx: number; cy: number; x: number; y: number; arc: number };
+type KnobSpec = {
+  key: keyof Knobs;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  format?: (value: number) => string;
+  values?: number[];
+};
 
-function toCanvas(x: number, y: number): { cx: number; cy: number } {
-  const cx = ((x - VIEW.minX) / (VIEW.maxX - VIEW.minX)) * WIDTH;
-  const cy = HEIGHT - ((y - VIEW.minY) / (VIEW.maxY - VIEW.minY)) * HEIGHT;
-  return { cx, cy };
-}
+const fixed = (digits: number) => (value: number) => value.toFixed(digits);
+const KNOB_SPECS: KnobSpec[] = [
+  {
+    key: "speed",
+    label: "Speed",
+    min: 8,
+    max: 14,
+    step: 0.5,
+    format: (value) => `${value} (~${durationSecFromSpeed(value).toFixed(0)}s)`,
+  },
+  { key: "trailFadeArc", label: "Trail fade", min: 60, max: 180, step: 0.5, format: fixed(1) },
+  { key: "trailGlow", label: "Trail glow", min: 0.8, max: 2.6, step: 0.05, format: fixed(2) },
+  { key: "trailFalloff", label: "Trail falloff", min: 5, max: 14.3, step: 0.05, format: fixed(2) },
+  { key: "ambientRadius", label: "Ambient glow", min: 100, max: 340, step: 10 },
+  { key: "ambientFalloff", label: "Ambient falloff", min: 0.5, max: 3.6, step: 0.05, format: fixed(2) },
+  { key: "gridOpacity", label: "Grid opacity", min: 0.5, max: 3.6, step: 0.05, format: fixed(2) },
+  { key: "gridFalloff", label: "Grid falloff", min: 0.25, max: 1.65, step: 0.05, format: fixed(2) },
+  {
+    key: "gridStep",
+    label: "Grid step",
+    min: 0,
+    max: 2,
+    step: 1,
+    values: [0.25, 0.5, 1],
+    format: (value) => (value === 0.25 ? "1/4" : value === 0.5 ? "1/2" : "1"),
+  },
+  { key: "zeroGlowMs", label: "Zero glow (ms)", min: 150, max: 500, step: 25 },
+  { key: "zeroGlowRadius", label: "Zero glow size", min: 28, max: 76, step: 2 },
+  { key: "tipGlowRadius", label: "Tip glow size", min: 34, max: 78, step: 1 },
+];
+
+type Pt = { cx: number; cy: number; x: number; y: number; arc: number };
 
 /** Mean canvas px per complex-plane unit (for trail-fade knob ↔ screen length). */
 const PX_PER_COMPLEX =
@@ -141,16 +169,17 @@ function catmullRom(
 }
 
 type PathSample = {
-  index: number;
   x: number;
   y: number;
-  t: number;
   arc: number;
   screen: number;
 };
 
 /** Sample the sparse source path (Catmull–Rom) at a screen-arc position. */
-function sampleSourceAtScreen(screen: number, hintIndex = 1): PathSample {
+function sampleSourceAtScreen(
+  screen: number,
+  hintIndex = 1,
+): PathSample & { index: number } {
   const screens = zetaScreenArcLength;
   const complexArcs = zetaCriticalLineArcLength;
   const path = zetaCriticalLinePath;
@@ -179,7 +208,6 @@ function sampleSourceAtScreen(screen: number, hintIndex = 1): PathSample {
     index: i,
     x: catmullRom(p0.x, p1.x, p2.x, p3.x, u),
     y: catmullRom(p0.y, p1.y, p2.y, p3.y, u),
-    t: p1.t + (p2.t - p1.t) * u,
     arc: complexArcs[i - 1] + (complexArcs[i] - complexArcs[i - 1]) * u,
     screen: target,
   };
@@ -190,13 +218,12 @@ type DensePt = {
   cy: number;
   x: number;
   y: number;
-  t: number;
   arc: number;
   screen: number;
 };
 
 /**
- * Dense polyline (~1.5px steps) — playback + trail share this so chords stay invisible.
+ * Dense polyline (~1px steps) — playback + trail share this so chords stay invisible.
  */
 const densePath: DensePt[] = (() => {
   const out: DensePt[] = [];
@@ -213,7 +240,6 @@ const densePath: DensePt[] = (() => {
       cy,
       x: s.x,
       y: s.y,
-      t: s.t,
       arc: s.arc,
       screen,
     });
@@ -253,143 +279,16 @@ function sampleAtScreen(screen: number, hintIndex = 1): PathSample {
   const span = Math.max(1e-9, b.screen - a.screen);
   const u = (target - a.screen) / span;
   return {
-    index: i,
     x: a.x + (b.x - a.x) * u,
     y: a.y + (b.y - a.y) * u,
-    t: a.t + (b.t - a.t) * u,
     arc: a.arc + (b.arc - a.arc) * u,
     screen: target,
   };
 }
 
-function paintBase(ctx: CanvasRenderingContext2D, dpr: number) {
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-}
-
-/** Soft ambient wash at origin — live-tunable radius, smooth falloff to black. */
-function paintAmbientField(
-  ctx: CanvasRenderingContext2D,
-  ambientRadius: number,
-  ambientFalloff: number,
-) {
-  const origin = toCanvas(0, 0);
-  const fieldR = Math.max(40, ambientRadius);
-  const falloff = Math.max(0.25, Math.min(8, ambientFalloff));
-
-  const field = ctx.createRadialGradient(
-    origin.cx,
-    origin.cy,
-    0,
-    origin.cx,
-    origin.cy,
-    fieldR,
-  );
-  const fieldStops = 28;
-  for (let i = 0; i <= fieldStops; i += 1) {
-    const t = i / fieldStops;
-    const edge = t ** falloff;
-    const alpha = 0.14 * (1 - edge) * (1 - edge);
-    const r = Math.round(34 + edge * (139 - 34));
-    const g = Math.round(211 - edge * (211 - 92));
-    const b = Math.round(238 - edge * (238 - 246));
-    field.addColorStop(t, `rgba(${r}, ${g}, ${b}, ${Math.max(0, alpha).toFixed(4)})`);
-  }
-  ctx.fillStyle = field;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-
-  const coreR = fieldR * 0.28;
-  const bloom = ctx.createRadialGradient(
-    origin.cx,
-    origin.cy,
-    0,
-    origin.cx,
-    origin.cy,
-    coreR,
-  );
-  const bloomStops = 20;
-  for (let i = 0; i <= bloomStops; i += 1) {
-    const t = i / bloomStops;
-    const edge = t ** Math.max(0.5, falloff * 0.85);
-    const alpha = 0.14 * (1 - edge) ** 2.2;
-    bloom.addColorStop(
-      t,
-      `rgba(186, 230, 253, ${Math.max(0, alpha).toFixed(4)})`,
-    );
-  }
-  ctx.fillStyle = bloom;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-}
-
 /**
- * Grid + axes drawn AFTER ambient so lines stay visible over the wash.
- * `gridOpacity` 1 ≈ clear; 2 ≈ strong.
- */
-function paintGrid(
-  ctx: CanvasRenderingContext2D,
-  gridOpacity: number,
-  gridStep: number,
-) {
-  const origin = toCanvas(0, 0);
-  const strength = Math.max(0, gridOpacity);
-  const step = gridStep <= 0.25 ? 0.25 : gridStep <= 0.5 ? 0.5 : 1;
-  const majorEvery = Math.round(1 / step);
-
-  const drawV = (x: number, alpha: number, width: number) => {
-    if (alpha < 0.004) return;
-    const { cx } = toCanvas(x, 0);
-    ctx.strokeStyle = `rgba(125, 211, 252, ${Math.min(0.85, alpha).toFixed(4)})`;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(cx, 0);
-    ctx.lineTo(cx, HEIGHT);
-    ctx.stroke();
-  };
-  const drawH = (y: number, alpha: number, width: number) => {
-    if (alpha < 0.004) return;
-    const { cy } = toCanvas(0, y);
-    ctx.strokeStyle = `rgba(125, 211, 252, ${Math.min(0.85, alpha).toFixed(4)})`;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(0, cy);
-    ctx.lineTo(WIDTH, cy);
-    ctx.stroke();
-  };
-
-  // Stronger base alphas so the knob actually reads on top of ambient.
-  const iMinX = Math.ceil(VIEW.minX / step - 1e-9);
-  const iMaxX = Math.floor(VIEW.maxX / step + 1e-9);
-  for (let i = iMinX; i <= iMaxX; i += 1) {
-    if (i === 0) continue;
-    const major = i % majorEvery === 0;
-    const alpha = (major ? 0.16 : 0.07) * strength;
-    drawV(i * step, alpha, major ? 1.1 : 0.9);
-  }
-
-  const iMinY = Math.ceil(VIEW.minY / step - 1e-9);
-  const iMaxY = Math.floor(VIEW.maxY / step + 1e-9);
-  for (let i = iMinY; i <= iMaxY; i += 1) {
-    if (i === 0) continue;
-    const major = i % majorEvery === 0;
-    const alpha = (major ? 0.16 : 0.07) * strength;
-    drawH(i * step, alpha, major ? 1.1 : 0.9);
-  }
-
-  const axisA = Math.min(0.75, 0.28 * Math.max(0.35, strength));
-  ctx.strokeStyle = `rgba(186, 230, 253, ${axisA.toFixed(4)})`;
-  ctx.lineWidth = 1.35;
-  ctx.beginPath();
-  ctx.moveTo(0, origin.cy);
-  ctx.lineTo(WIDTH, origin.cy);
-  ctx.moveTo(origin.cx, 0);
-  ctx.lineTo(origin.cx, HEIGHT);
-  ctx.stroke();
-}
-
-/**
- * Trail as a slice of the dense screen polyline (~1.5px steps — no visible chords).
- * Tip is soft-snapped separately; body stays on the dense path (no mid-trail yank).
+ * Trail as a slice of the dense screen polyline (~1px steps).
+ * Tip stays on the path (no soft-snap tug toward origin).
  */
 function trailSamples(headScreen: number, fadeComplexArc: number): Pt[] {
   const fadeScreen = fadeComplexArc * PX_PER_COMPLEX;
@@ -409,7 +308,7 @@ function trailSamples(headScreen: number, fadeComplexArc: number): Pt[] {
     });
   }
 
-  const tip = tipAtScreen(headScreen);
+  const tip = sampleAtScreen(headScreen);
   const tipPt = toCanvas(tip.x, tip.y);
   if (pts.length === 0) {
     pts.push({
@@ -430,38 +329,10 @@ function trailSamples(headScreen: number, fadeComplexArc: number): Pt[] {
   return pts;
 }
 
-/** Pull a sample onto the origin when its complex arc is near a known zero. */
-function softSnapToZero(s: PathSample): PathSample {
-  const arcs = zetaCriticalLineArcLength;
-  const window = 0.05;
-  let bestDist = window;
-  let found = false;
-  for (const z of zetaZeroMarkers) {
-    const d = Math.abs(arcs[z.index] - s.arc);
-    if (d < bestDist) {
-      bestDist = d;
-      found = true;
-    }
-  }
-  if (!found) return s;
-  const u = 1 - bestDist / window;
-  const ease = u * u * (3 - 2 * u);
-  return {
-    ...s,
-    x: s.x * (1 - ease),
-    y: s.y * (1 - ease),
-  };
-}
-
-/** Tip sample at a screen-arc position, snapped near zeros. */
-function tipAtScreen(headScreen: number): PathSample {
-  return softSnapToZero(sampleAtScreen(headScreen));
-}
-
 /** 0 at tail → 1 at tip; `falloff` is the attenuation power (wide range). */
 function trailAlpha(t: number, falloff: number): number {
   const x = Math.min(1, Math.max(0, t));
-  const p = Math.max(0.12, Math.min(22, falloff));
+  const p = Math.max(0.12, Math.min(24, falloff));
   return x ** p;
 }
 
@@ -477,8 +348,8 @@ function buildTrailPath(samples: Pt[], from: number, to: number): Path2D {
 }
 
 /**
- * Neon trail: continuous Path2D bands (not thousands of 1px strokes).
- * Dense samples keep the curve smooth; few draw calls keep frame pacing even.
+ * Neon trail: short continuous bands with per-band hue + falloff alpha.
+ * Restores cyan→violet color and fade without per-segment gradients (FPS killer).
  */
 function strokeSmoothTrail(
   ctx: CanvasRenderingContext2D,
@@ -493,76 +364,70 @@ function strokeSmoothTrail(
 
   const last = samples.length - 1;
   const glow = Math.max(0, trailGlow);
+  const bloomScale = Math.min(3, glow);
   const widthTaper = (fade: number) =>
     fade ** Math.max(0.35, trailFalloff * 0.65);
-  const BANDS = 40;
 
-  const strokeBands = (
-    minFade: number,
-    widthAt: (fade: number) => number,
-    colorAt: (arc: number, fade: number) => string,
-  ) => {
-    for (let b = 0; b < BANDS; b += 1) {
-      const t0 = b / BANDS;
-      const t1 = (b + 1) / BANDS;
-      const fade =
-        (trailAlpha(t0, trailFalloff) + trailAlpha(t1, trailFalloff)) * 0.5;
-      if (fade < minFade) continue;
-
-      const i0 = Math.floor(last * t0);
-      const i1 = Math.max(i0 + 1, Math.floor(last * t1));
-      // One-sample overlap so butt joints don’t hairline.
-      const iEnd = Math.min(last, i1 + (b < BANDS - 1 ? 1 : 0));
-      const mid = samples[Math.min(last, Math.floor((i0 + iEnd) / 2))];
-
-      ctx.lineCap = b === BANDS - 1 ? "round" : "butt";
-      ctx.strokeStyle = colorAt(mid.arc, fade);
-      ctx.lineWidth = Math.max(0.75, widthAt(fade));
-      ctx.stroke(buildTrailPath(samples, i0, iEnd));
-    }
-  };
-
-  if (glow > 0.001) {
-    const bloomScale = Math.min(3, glow);
-    // Single under-glow pass for cohesion (stable AA).
-    const bloomFade = trailAlpha(0.8, trailFalloff);
-    if (bloomFade > 0.02) {
-      let iBloom = 0;
-      while (
-        iBloom < last &&
-        trailAlpha(iBloom / last, trailFalloff) < 0.03
-      ) {
-        iBloom += 1;
-      }
-      ctx.lineCap = "round";
-      ctx.strokeStyle = glowFromArc(
-        samples[Math.min(last, Math.floor(last * 0.8))].arc,
-        Math.min(0.22, 0.14 * bloomScale * bloomFade),
-      );
-      ctx.lineWidth =
-        (2.8 + 8 * bloomScale) * (0.2 + 0.8 * widthTaper(bloomFade));
-      ctx.stroke(buildTrailPath(samples, iBloom, last));
-    }
-    strokeBands(
-      0.03,
-      (fade) =>
-        (1.6 + 5 * bloomScale) * (0.15 + 0.85 * widthTaper(fade)),
-      (arc, fade) =>
-        glowFromArc(arc, Math.min(0.28, 0.14 * bloomScale * fade)),
-    );
+  // First index that actually contributes under the current falloff.
+  let i0 = 0;
+  while (i0 < last && trailAlpha(i0 / last, trailFalloff) < 0.018) {
+    i0 += 1;
   }
+  if (i0 >= last) return;
 
-  strokeBands(
-    0.02,
-    (fade) => (0.85 + fade * 0.5) * (0.22 + 0.78 * widthTaper(fade)),
-    (arc, fade) => colorFromArc(arc, Math.min(1, fade * 1.05)),
-  );
+  // Enough bands for smooth fade/hue; few enough to keep FPS high.
+  const BANDS = 32;
+  const span = last - i0;
 
-  strokeBands(
-    0.06,
-    (fade) => (0.35 + fade * 0.28) * (0.3 + 0.7 * widthTaper(fade)),
-    (arc, fade) => hotCoreFromArc(arc, fade * 0.88),
-  );
+  for (let b = 0; b < BANDS; b += 1) {
+    const from = i0 + Math.floor((span * b) / BANDS);
+    const to = Math.min(
+      last,
+      Math.max(
+        from + 1,
+        i0 + Math.floor((span * (b + 1)) / BANDS) + (b < BANDS - 1 ? 1 : 0),
+      ),
+    );
+    if (to <= from) continue;
+
+    const t0 = from / last;
+    const t1 = to / last;
+    const fade =
+      (trailAlpha(t0, trailFalloff) + trailAlpha(t1, trailFalloff)) * 0.5;
+    if (fade < 0.018) continue;
+
+    const mid = samples[Math.min(last, Math.floor((from + to) / 2))];
+    const path = buildTrailPath(samples, from, to);
+    ctx.lineCap = b === BANDS - 1 ? "round" : "butt";
+
+    if (glow > 0.001 && fade > 0.03) {
+      ctx.strokeStyle = glowFromArc(
+        mid.arc,
+        Math.min(0.34, 0.2 * bloomScale * fade),
+      );
+      ctx.lineWidth = Math.max(
+        0.8,
+        (2.2 + 6.5 * bloomScale) * (0.16 + 0.84 * widthTaper(fade)),
+      );
+      ctx.stroke(path);
+    }
+
+    ctx.strokeStyle = colorFromArc(mid.arc, Math.min(1, fade * 1.12));
+    ctx.lineWidth = Math.max(
+      0.75,
+      (1.15 + fade * 0.75) * (0.25 + 0.75 * widthTaper(fade)),
+    );
+    ctx.stroke(path);
+
+    if (fade > 0.07) {
+      ctx.strokeStyle = hotCoreFromArc(mid.arc, fade * 0.92);
+      ctx.lineWidth = Math.max(
+        0.7,
+        (0.85 + fade * 0.55) * (0.35 + 0.65 * widthTaper(fade)),
+      );
+      ctx.stroke(path);
+    }
+  }
 }
 
 /** Starburst zero hit — smooth bloom (no banding) + thin cross rays. */
@@ -683,31 +548,15 @@ function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
     trailFalloff,
   } = opts;
 
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, WIDTH, HEIGHT);
-
-  // Ambient lives on the cached bg canvas — keep fg light for smooth FPS.
-
-  // Axes are on the bg canvas — never parallax fg alone or zeros drift off origin.
+  clearCanvas(ctx, PLANE, dpr);
   const origin = toCanvas(0, 0);
   const pulse = reduceMotion ? 0 : zeroPulse;
-  const head = tipAtScreen(headScreen);
+  const head = sampleAtScreen(headScreen);
   const samples = trailSamples(headScreen, trailFadeArc);
   const headPt = toCanvas(head.x, head.y);
-  if (samples.length > 0) {
-    const last = samples[samples.length - 1];
-    last.cx = headPt.cx;
-    last.cy = headPt.cy;
-    last.x = head.x;
-    last.y = head.y;
-    last.arc = head.arc;
-  }
 
   strokeSmoothTrail(ctx, samples, trailGlow, trailFalloff);
 
-  const atOrigin = Math.hypot(head.x, head.y) < 0.04;
-
-  // Zero glow always exactly at graph origin.
   if (pulse > 0.01) {
     drawZeroBurst(
       ctx,
@@ -717,26 +566,13 @@ function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
       Math.min(1, pulse * 1.15),
       head.arc,
     );
-  }
-
-  // Tip star — same burst style as zero glow; size is tunable.
-  if (!reduceMotion && !atOrigin) {
+  } else if (!reduceMotion) {
     drawZeroBurst(
       ctx,
       headPt.cx,
       headPt.cy,
       Math.max(6, tipGlowRadius),
       0.92,
-      head.arc,
-    );
-  } else if (!reduceMotion && atOrigin && pulse < 0.05) {
-    // Still show a tip star on the origin when not in a zero pulse.
-    drawZeroBurst(
-      ctx,
-      origin.cx,
-      origin.cy,
-      Math.max(6, tipGlowRadius * 0.85),
-      0.85,
       head.arc,
     );
   }
@@ -750,48 +586,11 @@ function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
 export function CriticalLineZetaPath() {
   const bgRef = useRef<HTMLCanvasElement>(null);
   const fgRef = useRef<HTMLCanvasElement>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
   const knobsRef = useRef<Knobs>({ ...ZETA_VIZ_DEFAULTS });
   const glowRef = useRef({ until: 0, lastZeroIndex: -1 });
-
-  const [speed, setSpeed] = useState(ZETA_VIZ_DEFAULTS.speed);
-  const [trailFadeArc, setTrailFadeArc] = useState(
-    ZETA_VIZ_DEFAULTS.trailFadeArc,
-  );
-  const [zeroGlowMs, setZeroGlowMs] = useState(ZETA_VIZ_DEFAULTS.zeroGlowMs);
-  const [zeroGlowRadius, setZeroGlowRadius] = useState(
-    ZETA_VIZ_DEFAULTS.zeroGlowRadius,
-  );
-  const [tipGlowRadius, setTipGlowRadius] = useState(
-    ZETA_VIZ_DEFAULTS.tipGlowRadius,
-  );
-  const [trailGlow, setTrailGlow] = useState(ZETA_VIZ_DEFAULTS.trailGlow);
-  const [trailFalloff, setTrailFalloff] = useState(
-    ZETA_VIZ_DEFAULTS.trailFalloff,
-  );
-  const [ambientRadius, setAmbientRadius] = useState(
-    ZETA_VIZ_DEFAULTS.ambientRadius,
-  );
-  const [ambientFalloff, setAmbientFalloff] = useState(
-    ZETA_VIZ_DEFAULTS.ambientFalloff,
-  );
-  const [gridOpacity, setGridOpacity] = useState(ZETA_VIZ_DEFAULTS.gridOpacity);
-  const [gridStep, setGridStep] = useState(ZETA_VIZ_DEFAULTS.gridStep);
+  const [knobs, setKnobs] = useState<Knobs>({ ...ZETA_VIZ_DEFAULTS });
   const fpsRef = useRef<HTMLElement | null>(null);
-
-  knobsRef.current = {
-    speed,
-    trailFadeArc,
-    zeroGlowMs,
-    zeroGlowRadius,
-    tipGlowRadius,
-    trailGlow,
-    trailFalloff,
-    ambientRadius,
-    ambientFalloff,
-    gridOpacity,
-    gridStep,
-  };
+  knobsRef.current = knobs;
 
   const reduceMotion = useRef(
     typeof window !== "undefined" &&
@@ -807,27 +606,32 @@ export function CriticalLineZetaPath() {
     if (!bgCtx || !fgCtx) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    for (const c of [bgCanvas, fgCanvas]) {
-      c.width = Math.floor(WIDTH * dpr);
-      c.height = Math.floor(HEIGHT * dpr);
-    }
+    for (const canvas of [bgCanvas, fgCanvas]) prepareCanvas(canvas, PLANE, dpr);
 
     // Static layer: grid + ambient (rebuilt when those knobs change).
     const bgCache = {
       radius: -1,
       falloff: -1,
       gridOpacity: -1,
+      gridFalloff: -1,
       gridStep: -1,
     };
     const rebuildBackground = () => {
       const knobs = knobsRef.current;
-      paintBase(bgCtx, dpr);
-      paintAmbientField(bgCtx, knobs.ambientRadius, knobs.ambientFalloff);
-      // Grid on top of ambient — otherwise the wash hides it.
-      paintGrid(bgCtx, knobs.gridOpacity, knobs.gridStep);
+      clearCanvas(bgCtx, PLANE, dpr, "#000");
+      drawAmbientField(bgCtx, PLANE, {
+        radius: knobs.ambientRadius,
+        falloff: knobs.ambientFalloff,
+      });
+      drawCartesianGrid(bgCtx, PLANE, {
+        opacity: knobs.gridOpacity,
+        step: knobs.gridStep,
+        falloff: knobs.gridFalloff,
+      });
       bgCache.radius = knobs.ambientRadius;
       bgCache.falloff = knobs.ambientFalloff;
       bgCache.gridOpacity = knobs.gridOpacity;
+      bgCache.gridFalloff = knobs.gridFalloff;
       bgCache.gridStep = knobs.gridStep;
     };
     rebuildBackground();
@@ -861,6 +665,7 @@ export function CriticalLineZetaPath() {
         knobs.ambientRadius !== bgCache.radius ||
         knobs.ambientFalloff !== bgCache.falloff ||
         knobs.gridOpacity !== bgCache.gridOpacity ||
+        knobs.gridFalloff !== bgCache.gridFalloff ||
         knobs.gridStep !== bgCache.gridStep
       ) {
         rebuildBackground();
@@ -884,7 +689,7 @@ export function CriticalLineZetaPath() {
         }
       }
 
-      const tip = tipAtScreen(headScreen);
+      const tip = sampleAtScreen(headScreen);
       for (const z of zetaZeroMarkers) {
         const zArc = zetaCriticalLineArcLength[z.index];
         if (
@@ -930,7 +735,7 @@ export function CriticalLineZetaPath() {
   }, [reduceMotion]);
 
   return (
-    <div className="zeta-path" ref={wrapRef}>
+    <div className="zeta-path">
       <div className="zeta-path__stack">
         <canvas
           ref={bgRef}
@@ -955,178 +760,30 @@ export function CriticalLineZetaPath() {
           FPS <strong ref={fpsRef}>—</strong>
         </p>
 
-        <label className="zeta-knobs__row">
-          <span>
-            Speed
-            <strong>
-              {speed <= 0
-                ? "paused"
-                : `${speed} (~${durationSecFromSpeed(speed).toFixed(0)}s)`}
-            </strong>
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={14}
-            step={0.5}
-            value={speed}
-            onChange={(e) => setSpeed(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Trail fade
-            <strong>{trailFadeArc.toFixed(1)}</strong>
-          </span>
-          <input
-            type="range"
-            min={36}
-            max={90}
-            step={0.5}
-            value={trailFadeArc}
-            onChange={(e) => setTrailFadeArc(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Trail glow
-            <strong>{trailGlow.toFixed(2)}</strong>
-          </span>
-          <input
-            type="range"
-            min={0.8}
-            max={2}
-            step={0.05}
-            value={trailGlow}
-            onChange={(e) => setTrailGlow(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Trail falloff
-            <strong>{trailFalloff.toFixed(2)}</strong>
-          </span>
-          <input
-            type="range"
-            min={9.7}
-            max={20}
-            step={0.05}
-            value={trailFalloff}
-            onChange={(e) => setTrailFalloff(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Ambient glow
-            <strong>{ambientRadius}</strong>
-          </span>
-          <input
-            type="range"
-            min={100}
-            max={680}
-            step={10}
-            value={ambientRadius}
-            onChange={(e) => setAmbientRadius(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Ambient falloff
-            <strong>{ambientFalloff.toFixed(2)}</strong>
-          </span>
-          <input
-            type="range"
-            min={0.4}
-            max={3.6}
-            step={0.05}
-            value={ambientFalloff}
-            onChange={(e) => setAmbientFalloff(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Grid opacity
-            <strong>{gridOpacity.toFixed(2)}</strong>
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={2}
-            step={0.05}
-            value={gridOpacity}
-            onChange={(e) => setGridOpacity(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Grid step
-            <strong>
-              {gridStep <= 0.25 ? "1/4" : gridStep <= 0.5 ? "1/2" : "1"}
-            </strong>
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={2}
-            step={1}
-            value={gridStep <= 0.25 ? 0 : gridStep <= 0.5 ? 1 : 2}
-            onChange={(e) =>
-              setGridStep(([0.25, 0.5, 1] as const)[Number(e.target.value)])
-            }
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Zero glow (ms)
-            <strong>{zeroGlowMs}</strong>
-          </span>
-          <input
-            type="range"
-            min={100}
-            max={550}
-            step={25}
-            value={zeroGlowMs}
-            onChange={(e) => setZeroGlowMs(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Zero glow size
-            <strong>{zeroGlowRadius}</strong>
-          </span>
-          <input
-            type="range"
-            min={28}
-            max={76}
-            step={2}
-            value={zeroGlowRadius}
-            onChange={(e) => setZeroGlowRadius(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="zeta-knobs__row">
-          <span>
-            Tip glow size
-            <strong>{tipGlowRadius}</strong>
-          </span>
-          <input
-            type="range"
-            min={34}
-            max={78}
-            step={1}
-            value={tipGlowRadius}
-            onChange={(e) => setTipGlowRadius(Number(e.target.value))}
-          />
-        </label>
+        {KNOB_SPECS.map((spec) => {
+          const value = knobs[spec.key];
+          const sliderValue = spec.values ? spec.values.indexOf(value) : value;
+          return (
+            <label className="zeta-knobs__row" key={spec.key}>
+              <span>
+                {spec.label}
+                <strong>{spec.format?.(value) ?? value}</strong>
+              </span>
+              <input
+                type="range"
+                min={spec.min}
+                max={spec.max}
+                step={spec.step}
+                value={sliderValue}
+                onChange={(event) => {
+                  const raw = Number(event.target.value);
+                  const next = spec.values?.[raw] ?? raw;
+                  setKnobs((current) => ({ ...current, [spec.key]: next }));
+                }}
+              />
+            </label>
+          );
+        })}
 
         <p className="zeta-knobs__hint">
           Tell me the numbers to lock in as defaults.

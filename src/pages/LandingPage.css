@@ -6,11 +6,7 @@
   min-height: 100vh;
   display: grid;
   grid-template-rows: var(--landing-header-h) 1fr;
-  background:
-    radial-gradient(ellipse 52% 58% at 78% 48%, rgba(34, 211, 238, 0.14), transparent 62%),
-    radial-gradient(ellipse 48% 55% at 88% 58%, rgba(56, 189, 248, 0.12), transparent 58%),
-    radial-gradient(ellipse 42% 50% at 70% 62%, rgba(139, 92, 246, 0.18), transparent 60%),
-    #000;
+  background: #000;
   overflow: hidden;
 }
 
