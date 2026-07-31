@@ -21,6 +21,7 @@ const HOLD_MS = 250;
 const SCREEN_SPACING_PX = 1;
 const PLANE = createCartesianPlane(VIEW, { width: WIDTH, height: HEIGHT });
 const toCanvas = PLANE.project;
+const ORIGIN = toCanvas(0, 0);
 
 /** Defaults locked from the Tune panel. */
 const ZETA_VIZ_DEFAULTS = {
@@ -40,9 +41,8 @@ const ZETA_VIZ_DEFAULTS = {
 
 type Knobs = typeof ZETA_VIZ_DEFAULTS;
 
-/** Sweep duration in seconds from speed (∞ when paused). Constant screen px/sec. */
+/** Sweep duration in seconds at constant screen px/sec. */
 function durationSecFromSpeed(speed: number): number {
-  if (speed <= 0) return Number.POSITIVE_INFINITY;
   return 240 / speed;
 }
 
@@ -87,7 +87,7 @@ const KNOB_SPECS: KnobSpec[] = [
   { key: "tipGlowRadius", label: "Tip glow size", min: 34, max: 78, step: 1 },
 ];
 
-type Pt = { cx: number; cy: number; x: number; y: number; arc: number };
+type Pt = { cx: number; cy: number; arc: number };
 
 /** Mean canvas px per complex-plane unit (for trail-fade knob ↔ screen length). */
 const PX_PER_COMPLEX =
@@ -118,27 +118,39 @@ const SCREEN_PATH_LENGTH = zetaScreenArcLength[zetaScreenArcLength.length - 1];
  * Neon cycle locked to cyan → blue → violet (reference aesthetic).
  * Same complex arc always maps to the same hue — does not follow the tip.
  */
-function colorFromArc(arc: number, alpha = 1): string {
+function hueFromArc(arc: number): number {
   const cycle = ((arc * 9.5) % 220 + 220) % 220;
-  const h = cycle <= 110 ? 186 + cycle * 0.9 : 285 - (cycle - 110) * 0.9;
-  return `hsla(${h.toFixed(1)} 95% 68% / ${alpha})`;
+  return cycle <= 110 ? 186 + cycle * 0.9 : 285 - (cycle - 110) * 0.9;
 }
 
-function glowFromArc(arc: number, alpha = 1): string {
-  const cycle = ((arc * 9.5) % 220 + 220) % 220;
-  const h = cycle <= 110 ? 186 + cycle * 0.9 : 285 - (cycle - 110) * 0.9;
-  return `hsla(${h.toFixed(1)} 100% 72% / ${alpha})`;
+function colorFromArc(
+  arc: number,
+  saturation: number,
+  lightness: number,
+  alpha: number,
+): string {
+  return `hsla(${hueFromArc(arc).toFixed(1)} ${saturation}% ${lightness}% / ${alpha})`;
 }
 
-function hotCoreFromArc(arc: number, alpha = 1): string {
-  const cycle = ((arc * 9.5) % 220 + 220) % 220;
-  const h = cycle <= 110 ? 186 + cycle * 0.9 : 285 - (cycle - 110) * 0.9;
-  return `hsla(${h.toFixed(1)} 40% 94% / ${alpha})`;
+function hslToRgb(hue: number, saturation: number, lightness: number) {
+  const h = ((hue % 360) + 360) % 360;
+  const s = saturation / 100;
+  const l = lightness / 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let rgb: [number, number, number];
+  if (h < 60) rgb = [c, x, 0];
+  else if (h < 120) rgb = [x, c, 0];
+  else if (h < 180) rgb = [0, c, x];
+  else if (h < 240) rgb = [0, x, c];
+  else if (h < 300) rgb = [x, 0, c];
+  else rgb = [c, 0, x];
+  const [r, g, b] = rgb.map((value) => Math.round((value + m) * 255));
+  return { r, g, b };
 }
 
-/** Binary search on the sparse source screen-arc table. */
-function indexAtSourceScreen(target: number): number {
-  const arcs = zetaScreenArcLength;
+function indexAtArc(arcs: Float64Array, target: number): number {
   let lo = 0;
   let hi = arcs.length - 1;
   const t = Math.max(0, Math.min(arcs[hi], target));
@@ -187,7 +199,7 @@ function sampleSourceAtScreen(
 
   let i = Math.max(1, Math.min(hintIndex, screens.length - 1));
   if (Math.abs(screens[i] - target) > 40) {
-    i = Math.max(1, indexAtSourceScreen(target));
+    i = Math.max(1, indexAtArc(screens, target));
   } else if (screens[i] < target) {
     while (i < screens.length - 1 && screens[i] < target) i += 1;
   } else {
@@ -249,26 +261,13 @@ const densePath: DensePt[] = (() => {
 
 const denseScreenArc = Float64Array.from(densePath.map((p) => p.screen));
 
-function indexAtDense(target: number): number {
-  const arcs = denseScreenArc;
-  let lo = 0;
-  let hi = arcs.length - 1;
-  const t = Math.max(0, Math.min(arcs[hi], target));
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (arcs[mid] < t) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
 /** Continuous sample on the dense screen path (linear between neighbors). */
-function sampleAtScreen(screen: number, hintIndex = 1): PathSample {
+function sampleAtScreen(screen: number, hintIndex = 1): DensePt {
   const arcs = denseScreenArc;
   const target = Math.max(0, Math.min(SCREEN_PATH_LENGTH, screen));
   let i = Math.max(1, Math.min(hintIndex, arcs.length - 1));
   if (Math.abs(arcs[i] - target) > 8) {
-    i = Math.max(1, indexAtDense(target));
+    i = Math.max(1, indexAtArc(arcs, target));
   } else if (arcs[i] < target) {
     while (i < arcs.length - 1 && arcs[i] < target) i += 1;
   } else {
@@ -279,6 +278,8 @@ function sampleAtScreen(screen: number, hintIndex = 1): PathSample {
   const span = Math.max(1e-9, b.screen - a.screen);
   const u = (target - a.screen) / span;
   return {
+    cx: a.cx + (b.cx - a.cx) * u,
+    cy: a.cy + (b.cy - a.cy) * u,
     x: a.x + (b.x - a.x) * u,
     y: a.y + (b.y - a.y) * u,
     arc: a.arc + (b.arc - a.arc) * u,
@@ -290,11 +291,11 @@ function sampleAtScreen(screen: number, hintIndex = 1): PathSample {
  * Trail as a slice of the dense screen polyline (~1px steps).
  * Tip stays on the path (no soft-snap tug toward origin).
  */
-function trailSamples(headScreen: number, fadeComplexArc: number): Pt[] {
+function trailSamples(head: DensePt, fadeComplexArc: number): Pt[] {
   const fadeScreen = fadeComplexArc * PX_PER_COMPLEX;
-  const startScreen = Math.max(0, headScreen - fadeScreen);
-  const i0 = indexAtDense(startScreen);
-  const i1 = Math.max(i0 + 1, indexAtDense(headScreen));
+  const startScreen = Math.max(0, head.screen - fadeScreen);
+  const i0 = indexAtArc(denseScreenArc, startScreen);
+  const i1 = Math.max(i0 + 1, indexAtArc(denseScreenArc, head.screen));
 
   const pts: Pt[] = [];
   for (let i = i0; i <= i1; i += 1) {
@@ -302,29 +303,15 @@ function trailSamples(headScreen: number, fadeComplexArc: number): Pt[] {
     pts.push({
       cx: raw.cx,
       cy: raw.cy,
-      x: raw.x,
-      y: raw.y,
       arc: raw.arc,
     });
   }
 
-  const tip = sampleAtScreen(headScreen);
-  const tipPt = toCanvas(tip.x, tip.y);
   if (pts.length === 0) {
-    pts.push({
-      cx: tipPt.cx,
-      cy: tipPt.cy,
-      x: tip.x,
-      y: tip.y,
-      arc: tip.arc,
-    });
+    pts.push({ cx: head.cx, cy: head.cy, arc: head.arc });
   } else {
     const last = pts[pts.length - 1];
-    last.cx = tipPt.cx;
-    last.cy = tipPt.cy;
-    last.x = tip.x;
-    last.y = tip.y;
-    last.arc = tip.arc;
+    Object.assign(last, { cx: head.cx, cy: head.cy, arc: head.arc });
   }
   return pts;
 }
@@ -401,8 +388,10 @@ function strokeSmoothTrail(
     ctx.lineCap = b === BANDS - 1 ? "round" : "butt";
 
     if (glow > 0.001 && fade > 0.03) {
-      ctx.strokeStyle = glowFromArc(
+      ctx.strokeStyle = colorFromArc(
         mid.arc,
+        100,
+        72,
         Math.min(0.34, 0.2 * bloomScale * fade),
       );
       ctx.lineWidth = Math.max(
@@ -412,7 +401,7 @@ function strokeSmoothTrail(
       ctx.stroke(path);
     }
 
-    ctx.strokeStyle = colorFromArc(mid.arc, Math.min(1, fade * 1.12));
+    ctx.strokeStyle = colorFromArc(mid.arc, 95, 68, Math.min(1, fade * 1.12));
     ctx.lineWidth = Math.max(
       0.75,
       (1.15 + fade * 0.75) * (0.25 + 0.75 * widthTaper(fade)),
@@ -420,7 +409,7 @@ function strokeSmoothTrail(
     ctx.stroke(path);
 
     if (fade > 0.07) {
-      ctx.strokeStyle = hotCoreFromArc(mid.arc, fade * 0.92);
+      ctx.strokeStyle = colorFromArc(mid.arc, 40, 94, fade * 0.92);
       ctx.lineWidth = Math.max(
         0.7,
         (0.85 + fade * 0.55) * (0.35 + 0.65 * widthTaper(fade)),
@@ -442,33 +431,9 @@ function drawZeroBurst(
   if (intensity < 0.02 || radius < 1) return;
   const a = Math.min(1, intensity);
 
-  const cycle = ((arc * 9.5) % 220 + 220) % 220;
-  const h = cycle <= 110 ? 186 + cycle * 0.9 : 285 - (cycle - 110) * 0.9;
-  // Convert rough HSL hue to RGB for smooth rgba stops (avoids hsla banding).
-  const hue = ((h % 360) + 360) % 360;
-  const toRgb = (sat: number, light: number) => {
-    const s = sat / 100;
-    const l = light / 100;
-    const c = (1 - Math.abs(2 * l - 1)) * s;
-    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
-    const m = l - c / 2;
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    if (hue < 60) [r, g, b] = [c, x, 0];
-    else if (hue < 120) [r, g, b] = [x, c, 0];
-    else if (hue < 180) [r, g, b] = [0, c, x];
-    else if (hue < 240) [r, g, b] = [0, x, c];
-    else if (hue < 300) [r, g, b] = [x, 0, c];
-    else [r, g, b] = [c, 0, x];
-    return {
-      r: Math.round((r + m) * 255),
-      g: Math.round((g + m) * 255),
-      b: Math.round((b + m) * 255),
-    };
-  };
-  const cBright = toRgb(90, 72);
-  const cMid = toRgb(95, 58);
+  const hue = hueFromArc(arc);
+  const cBright = hslToRgb(hue, 90, 72);
+  const cMid = hslToRgb(hue, 95, 58);
 
   const bloom = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
   const stops = 18;
@@ -524,7 +489,7 @@ function drawZeroBurst(
 }
 
 type DrawOpts = {
-  headScreen: number;
+  head: DensePt;
   dpr: number;
   reduceMotion: boolean;
   zeroPulse: number;
@@ -537,7 +502,7 @@ type DrawOpts = {
 
 function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
   const {
-    headScreen,
+    head,
     dpr,
     reduceMotion,
     zeroPulse,
@@ -549,19 +514,16 @@ function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
   } = opts;
 
   clearCanvas(ctx, PLANE, dpr);
-  const origin = toCanvas(0, 0);
   const pulse = reduceMotion ? 0 : zeroPulse;
-  const head = sampleAtScreen(headScreen);
-  const samples = trailSamples(headScreen, trailFadeArc);
-  const headPt = toCanvas(head.x, head.y);
+  const samples = trailSamples(head, trailFadeArc);
 
   strokeSmoothTrail(ctx, samples, trailGlow, trailFalloff);
 
   if (pulse > 0.01) {
     drawZeroBurst(
       ctx,
-      origin.cx,
-      origin.cy,
+      ORIGIN.cx,
+      ORIGIN.cy,
       Math.max(8, zeroGlowRadius * pulse),
       Math.min(1, pulse * 1.15),
       head.arc,
@@ -569,8 +531,8 @@ function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
   } else if (!reduceMotion) {
     drawZeroBurst(
       ctx,
-      headPt.cx,
-      headPt.cy,
+      head.cx,
+      head.cy,
       Math.max(6, tipGlowRadius),
       0.92,
       head.arc,
@@ -579,7 +541,7 @@ function drawDynamic(ctx: CanvasRenderingContext2D, opts: DrawOpts) {
 
   ctx.beginPath();
   ctx.fillStyle = "rgba(255,255,255,1)";
-  ctx.arc(headPt.cx, headPt.cy, Math.max(1.1, tipGlowRadius * 0.045), 0, Math.PI * 2);
+  ctx.arc(head.cx, head.cy, Math.max(1.1, tipGlowRadius * 0.045), 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -602,7 +564,7 @@ export function CriticalLineZetaPath() {
     const fgCanvas = fgRef.current;
     if (!bgCanvas || !fgCanvas) return;
     const bgCtx = bgCanvas.getContext("2d");
-    const fgCtx = fgCanvas.getContext("2d", { alpha: true });
+    const fgCtx = fgCanvas.getContext("2d");
     if (!bgCtx || !fgCtx) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -682,8 +644,7 @@ export function CriticalLineZetaPath() {
         } else if (headScreen >= maxScreen) {
           headScreen = maxScreen;
           holdUntil = now + HOLD_MS;
-        } else if (Number.isFinite(durSec)) {
-          // Constant on-screen speed — no mid-step zero freeze (that hitch felt like chop).
+        } else {
           const speedPx = maxScreen / durSec;
           headScreen = Math.min(maxScreen, headScreen + speedPx * dt);
         }
@@ -714,7 +675,7 @@ export function CriticalLineZetaPath() {
           : 0;
 
       drawDynamic(fgCtx, {
-        headScreen,
+        head: tip,
         dpr,
         reduceMotion,
         zeroPulse,
