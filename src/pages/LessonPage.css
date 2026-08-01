@@ -1,0 +1,41 @@
+.lesson {
+  min-height: 100vh;
+}
+
+.lesson--placeholder,
+.lesson--missing {
+  padding: clamp(2rem, 5vw, 3.5rem);
+  max-width: 40rem;
+}
+
+.lesson__number {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.lesson h1 {
+  margin: 0 0 0.75rem;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: clamp(2rem, 4vw, 3rem);
+}
+
+.lesson__desc,
+.lesson__status {
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+.lesson__link {
+  display: inline-block;
+  margin-top: 1.25rem;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+
+.lesson__link:hover {
+  text-decoration: underline;
+}
